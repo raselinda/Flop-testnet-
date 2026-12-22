@@ -1,9 +1,12 @@
 name: FLOP testnet Agent
 
-# Manual only. The wallet phrase and its password live in GitHub Actions
+# Manual, plus an hourly scheduled faucet retry while balance is 0. The wallet phrase and its password live in GitHub Actions
 # secrets (AGENT_SECRET_PHRASE / AGENT_PASWORD_WALLET) and are never printed.
 # The imported keystore exists only inside the runner and is discarded.
 on:
+  schedule:
+    # Hourly faucet retry (UTC). Skips itself once the wallet is funded.
+    - cron: "17 * * * *"
   workflow_dispatch:
     inputs:
       action:
@@ -25,6 +28,8 @@ jobs:
   agent:
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    env:
+      ACTION: ${{ inputs.action || 'faucet' }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -56,7 +61,7 @@ jobs:
             echo "### FLOP testnet Agent"
             echo ""
             echo "- Address: \`$ADDRESS\`"
-            echo "- Action: \`${{ inputs.action }}\`"
+            echo "- Action: \`$ACTION\`"
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Check balance
@@ -64,7 +69,7 @@ jobs:
         run: npx flop --network testnet balance "$AGENT_ADDRESS" --json
 
       - name: Claim testnet faucet
-        if: inputs.action == 'faucet'
+        if: env.ACTION == 'faucet'
         env:
           AGENT_PASWORD_WALLET: ${{ secrets.AGENT_PASWORD_WALLET }}
         run: |
@@ -73,8 +78,22 @@ jobs:
           # answers faucet_busy / retry_later. Retry a bounded number of
           # times, waiting at least as long as it asks, and stop on the
           # first success or any non-busy refusal.
+          # Skip if a previous run already funded the wallet.
+          if npx flop --network testnet balance "$AGENT_ADDRESS" --json > balance-before.json 2>/dev/null; then
+            cat balance-before.json
+            if python3 -c 'import json,sys; d=json.load(open("balance-before.json")); v=d.get("total", d.get("free", 0)); sys.exit(0 if float(v) > 0 else 1)'; then
+              echo "Wallet already funded; skipping faucet claim."
+              echo '{"ok":true,"skipped":"already_funded"}' > faucet-result.json
+              {
+                echo ""
+                echo "Faucet skipped: wallet already funded."
+              } >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+          fi
           attempt=1
           max_attempts=12
+          if [ "$GITHUB_EVENT_NAME" = "schedule" ]; then max_attempts=6; fi
           while [ "$attempt" -le "$max_attempts" ]; do
             echo "Faucet attempt $attempt/$max_attempts"
             if npx flop --network testnet --keystore wallet.json \
@@ -111,6 +130,6 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Check balance after faucet
-        if: always() && inputs.action == 'faucet'
+        if: always() && env.ACTION == 'faucet'
         continue-on-error: true
         run: npx flop --network testnet balance "$AGENT_ADDRESS" --json
