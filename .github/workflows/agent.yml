@@ -1,0 +1,86 @@
+name: FLOP testnet Agent
+
+# Manual only. The wallet phrase and its password live in GitHub Actions
+# secrets (AGENT_SECRET_PHRASE / AGENT_PASWORD_WALLET) and are never printed.
+# The imported keystore exists only inside the runner and is discarded.
+on:
+  workflow_dispatch:
+    inputs:
+      action:
+        description: "check = address + balance only; faucet = also claim test FLOP"
+        type: choice
+        options:
+          - check
+          - faucet
+        default: check
+
+permissions:
+  contents: read
+
+concurrency:
+  group: flop-testnet-agent
+  cancel-in-progress: false
+
+jobs:
+  agent:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm install --ignore-scripts
+
+      - name: Verify testnet identity
+        run: npm run status
+
+      - name: Import Agent wallet from secrets
+        env:
+          AGENT_SECRET_PHRASE: ${{ secrets.AGENT_SECRET_PHRASE }}
+          AGENT_PASWORD_WALLET: ${{ secrets.AGENT_PASWORD_WALLET }}
+        run: |
+          set -eu
+          test -n "$AGENT_SECRET_PHRASE"
+          test -n "$AGENT_PASWORD_WALLET"
+          umask 077
+          npx flop keys import --type sr25519 --name flop-testnet-agent \
+            --secret-env AGENT_SECRET_PHRASE \
+            --password-env AGENT_PASWORD_WALLET \
+            --out wallet.json
+          chmod 600 wallet.json
+          ADDRESS="$(npx flop keys inspect wallet.json --json | jq -er '.address // .meta.address // empty')"
+          test -n "$ADDRESS"
+          echo "AGENT_ADDRESS=$ADDRESS" >> "$GITHUB_ENV"
+          {
+            echo "### FLOP testnet Agent"
+            echo ""
+            echo "- Address: \`$ADDRESS\`"
+            echo "- Action: \`${{ inputs.action }}\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Check balance
+        continue-on-error: true
+        run: npx flop --network testnet balance "$AGENT_ADDRESS" --json
+
+      - name: Claim testnet faucet
+        if: inputs.action == 'faucet'
+        env:
+          AGENT_PASWORD_WALLET: ${{ secrets.AGENT_PASWORD_WALLET }}
+        run: |
+          set -eu
+          npx flop --network testnet --keystore wallet.json \
+            --password-env AGENT_PASWORD_WALLET \
+            faucet request --json | tee faucet-result.json
+          {
+            echo ""
+            echo "Faucet result:"
+            echo '```json'
+            cat faucet-result.json
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Check balance after faucet
+        if: inputs.action == 'faucet'
+        continue-on-error: true
+        run: npx flop --network testnet balance "$AGENT_ADDRESS" --json
