@@ -28,6 +28,21 @@ npm run status
 `status` hanya membaca keadaan jaringan dan faucet, tidak membuat wallet dan
 tidak mengirim transaksi.
 
+## Wallet lewat GitHub Actions secret
+
+Phrase wallet khusus testnet dan password-nya disimpan sebagai GitHub Actions
+secret bernama `AGENT_SECRET_PHRASE` dan `AGENT_PASWORD_WALLET` (nama saja yang
+tertulis di sini, isinya tidak pernah masuk repo atau log).
+
+Workflow **FLOP testnet Agent** (`.github/workflows/agent.yml`) dijalankan
+manual dari tab Actions:
+
+- `check` — import wallet di dalam runner, tampilkan alamat publik dan saldo.
+- `faucet` — sama seperti `check`, lalu klaim test FLOP dari faucet.
+
+Keystore hasil import hanya ada di runner selama workflow berjalan, lalu
+dibuang.
+
 ## Buat wallet Agent baru (lokal, terenkripsi)
 
 Password hanya lewat environment variable, tidak ditulis ke repo:
@@ -79,7 +94,8 @@ saldo yang dibutuhkan, payout miner) sebelum menjalankan tanpa `--quote`.
 ## Status
 
 - [x] CLI resmi terpasang dan genesis terverifikasi dari repo `flop-labs/network`
-- [ ] Wallet Agent baru dibuat
+- [x] Phrase wallet khusus testnet tersimpan sebagai GitHub Actions secret
+- [ ] Alamat Agent terverifikasi lewat workflow `check`
 - [ ] Klaim faucet pertama
 - [ ] Inference berbayar pertama settle
 - [ ] Voucher Agent terlihat di explorer
