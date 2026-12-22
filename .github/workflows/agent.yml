@@ -24,7 +24,7 @@ concurrency:
 jobs:
   agent:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -68,19 +68,49 @@ jobs:
         env:
           AGENT_PASWORD_WALLET: ${{ secrets.AGENT_PASWORD_WALLET }}
         run: |
-          set -eu
-          npx flop --network testnet --keystore wallet.json \
-            --password-env AGENT_PASWORD_WALLET \
-            faucet request --json | tee faucet-result.json
+          set -u
+          # The faucet paces claims through an anti-bot queue and often
+          # answers faucet_busy / retry_later. Retry a bounded number of
+          # times, waiting at least as long as it asks, and stop on the
+          # first success or any non-busy refusal.
+          attempt=1
+          max_attempts=12
+          while [ "$attempt" -le "$max_attempts" ]; do
+            echo "Faucet attempt $attempt/$max_attempts"
+            if npx flop --network testnet --keystore wallet.json \
+                --password-env AGENT_PASWORD_WALLET \
+                faucet request --json > faucet-result.json 2> faucet-error.json; then
+              cat faucet-result.json
+              break
+            fi
+            cat faucet-error.json
+            cp faucet-error.json faucet-result.json
+            reason="$(jq -r '.reason // .error.reason // empty' faucet-result.json 2>/dev/null || true)"
+            action="$(jq -r '.action // .error.action // empty' faucet-result.json 2>/dev/null || true)"
+            retry_after="$(jq -r '.retry_after_seconds // .error.retry_after_seconds // 45' faucet-result.json 2>/dev/null || echo 45)"
+            case "$retry_after" in (*[!0-9]*|'') retry_after=45;; esac
+            if [ "$reason" != "faucet_busy" ] && [ "$action" != "retry_later" ]; then
+              echo "Faucet refused for a non-busy reason; not retrying."
+              break
+            fi
+            if [ "$attempt" -eq "$max_attempts" ]; then
+              echo "Faucet still busy after $max_attempts attempts."
+              break
+            fi
+            wait_seconds=$((retry_after + 20))
+            echo "Faucet busy; waiting ${wait_seconds}s before retry."
+            sleep "$wait_seconds"
+            attempt=$((attempt + 1))
+          done
           {
             echo ""
-            echo "Faucet result:"
+            echo "Faucet result (attempt $attempt):"
             echo '```json'
             cat faucet-result.json
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Check balance after faucet
-        if: inputs.action == 'faucet'
+        if: always() && inputs.action == 'faucet'
         continue-on-error: true
         run: npx flop --network testnet balance "$AGENT_ADDRESS" --json
