@@ -1,0 +1,11 @@
+node_modules/
+.env
+.env.*
+!.env.example
+wallet.json
+wallet*.json
+*.secret.json
+*.keystore.json
+.flop/
+*.faucet-claim.json
+.DS_Store
