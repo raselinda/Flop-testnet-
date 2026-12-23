@@ -1,1 +1,22 @@
-{"dependencies":{"@flop-labs/cli":"0.13.0"},"description":"FLOP testnet Agent path using the official @flop-labs/cli","engines":{"node":">=22"},"name":"flop-testnet-agent","private":true,"scripts":{"faucet":"flop --network testnet --keystore wallet.json --password-env FLOP_WALLET_PASSWORD faucet request","models":"flop --network testnet model list","status":"flop --network testnet network status --json","wallet:create":"flop keys generate --type sr25519 --name flop-testnet-agent --out wallet.json --password-env FLOP_WALLET_PASSWORD","wallet:inspect":"flop keys inspect wallet.json"},"version":"0.1.0"}
+{
+  "dependencies": {
+    "@flop-labs/cli": "0.13.0",
+    "@flop-labs/sdk": "^0.18.0",
+    "@polkadot/keyring": "^14.0.3",
+    "@polkadot/util-crypto": "^14.0.3"
+  },
+  "description": "FLOP testnet Agent path using the official @flop-labs/cli",
+  "engines": {
+    "node": ">=22"
+  },
+  "name": "flop-testnet-agent",
+  "private": true,
+  "scripts": {
+    "faucet": "flop --network testnet --keystore wallet.json --password-env FLOP_WALLET_PASSWORD faucet request",
+    "models": "flop --network testnet model list",
+    "status": "flop --network testnet network status --json",
+    "wallet:create": "flop keys generate --type sr25519 --name flop-testnet-agent --out wallet.json --password-env FLOP_WALLET_PASSWORD",
+    "wallet:inspect": "flop keys inspect wallet.json"
+  },
+  "version": "0.1.0"
+}
