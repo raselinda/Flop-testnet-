@@ -18,7 +18,15 @@
 //   (escrow + opening fee) > 2.2 FLOP, miner payout < 0.425 FLOP (faucet
 //   refill minimum), or the wallet cannot cover it. The same gate re-runs
 //   in onOpeningQuote inside the session, before signing.
-// - Exactly one session, --via offer semantics (no force fallback).
+// - Exactly one session, via=offer, NON-durable: do NOT pass onPrepared.
+//   In SDK 0.18.0 runDirectSession throws "durable direct sessions require
+//   via=force" whenever onPrepared is set with via != "force" -- onPrepared
+//   is the durable-recovery hook (persist intent incl. session seed before
+//   submission), and only force-open knows its channel id pre-submission.
+//   Passing it just to capture the channel id broke the first live run
+//   (zero spend). Offer-open errors already carry the channel id
+//   (DirectSessionError.channelId, incl. the expected id when the open
+//   outcome is unknown), so we read it from the error instead.
 // - On any error after opening, report the channel id and STOP. Never retry
 //   automatically: a second attempt could double the escrow. Inspect the
 //   channel/nonce to a final state first.
@@ -30,6 +38,7 @@ import { Keyring } from "@polkadot/keyring";
 import { cryptoWaitReady } from "@polkadot/util-crypto";
 import {
   FlopClient,
+  getDirectSessionDiagnostics,
   getFlopNetworkProfile,
   quoteDirectSession,
   runDirectSession,
@@ -203,19 +212,22 @@ async function main() {
       return;
     }
 
-    let channelId = null;
     const result = await runDirectSession({
       ...session,
       // Re-gate on the actual opening quote, before signing.
+      // NO onPrepared here: it switches the SDK to durable mode, which
+      // requires via=force (escrow locked in PendingAck until the miner
+      // acks). via=offer non-durable is the safe lane; the channel id
+      // comes back on DirectSessionError if anything fails after open.
       onOpeningQuote: (q) => gateQuote(q, "opening"),
-      onPrepared: async (intent) => { channelId = intent.channelId; },
     }).catch((e) => {
       const ch = e?.channelId instanceof Uint8Array
-        ? `0x${Buffer.from(e.channelId).toString("hex")}` : channelId;
+        ? `0x${Buffer.from(e.channelId).toString("hex")}` : null;
       out({
         ok: false,
         error: e instanceof Error ? e.message : String(e),
         channel: ch,
+        diagnostics: getDirectSessionDiagnostics(e),
         recovery: ch
           ? "STOP: inspect this channel/nonce to a final state before any retry; do not re-run automatically (double-escrow risk)"
           : "no channel reported; reconcile before retrying",
