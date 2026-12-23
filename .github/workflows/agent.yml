@@ -139,14 +139,128 @@ jobs:
         if: env.ACTION == 'inference'
         env:
           AGENT_PASWORD_WALLET: ${{ secrets.AGENT_PASWORD_WALLET }}
+          FLOP_INDEXER_URL: https://mailbox.testnet.flop.network
         run: |
           set -u
+          # Paid Agent-voucher path = direct session against a named miner:
+          #   flop session run --via offer --indexer <mailbox> --miner <ss58>
+          #     --endpoint <miner HTTPS endpoint> --model <slug> --max-flop <escrow>
+          # `chat` is HTLC/TEE-gated and the broker/gateway lanes are sponsored
+          # or API-key paid, so neither spends this wallet on-chain.
+          # Miner selection: endpoint directory (flopagent.tech/live) is only
+          # discovery; every candidate is re-verified against the official
+          # mailbox signed offers + on-chain facts before any quote.
+          # Legit criteria: endpointVerified, settleRate >= 0.70,
+          # sessions >= 10000, mailbox settledCount >= 10000, disputes = 0,
+          # fraudUpheld = 0, recent paid settlement < 2h, escrow 0.5-0.8 FLOP
+          # (payout 85% of escrow must meet the 0.425 refill minimum).
+          python3 - <<'PYEOF'
+          import json, time, urllib.request
+          MODELS = {
+              "qwen/qwen3-4b": "0xf2a08aee12ffc0695999ece482a09fc85dd3d6abed479ea7445533f42cc4da21",
+              "qwen/qwen3-8b": "0x2dc476dabd39fb86d216e04f3c50313a22fa9e5bfa65f8e236557c30ddfaba55",
+              "qwen/qwen3-14b": "0x4f8fcb1427199f8eaeaab751b6df123366a5792d021a695223c2c78e9e2634ce",
+          }
+          def get(url):
+              last = None
+              for _ in range(4):
+                  try:
+                      req = urllib.request.Request(url, headers={"User-Agent": "flop-agent-workflow"})
+                      return json.load(urllib.request.urlopen(req, timeout=30))
+                  except Exception as e:
+                      last = e; time.sleep(3)
+              raise last
+          live = get("https://flopagent.tech/live")
+          cands = [m for m in live["miners"]
+                   if m.get("endpointVerified") and m.get("planable") and m.get("endpoint")
+                   and m.get("model") in MODELS
+                   and 0.5 <= (m.get("minEscrowFlop") or 999) <= 0.8
+                   and (m.get("settleRate") or 0) >= 0.70
+                   and (m.get("sessions") or 0) >= 10000]
+          cands.sort(key=lambda m: (m["minEscrowFlop"], -(m.get("settleRate") or 0)))
+          chosen = None
+          for m in cands[:12]:
+              try:
+                  offers = get("https://mailbox.testnet.flop.network/api/session-offers"
+                               f"?miner={m['miner']}&limit=20")["data"]
+              except Exception as e:
+                  print("mailbox check failed", m["miner"], e); continue
+              ok = [r for r in offers
+                    if r["offer"]["modelHash"].lower() == MODELS[m["model"]]
+                    and 0.5 <= int(r["offer"]["minEscrow"]) / 1e18 <= 0.8
+                    and r.get("onChainFacts", {}).get("active")
+                    and not r.get("onChainFacts", {}).get("blacklisted")
+                    and (r["onChainFacts"].get("reliability", {}).get("settledCount") or 0) >= 10000
+                    and (r["onChainFacts"].get("reliability", {}).get("disputesOpened") or 0) == 0
+                    and (r["onChainFacts"].get("reliability", {}).get("fraudUpheld") or 0) == 0
+                    and (r["onChainFacts"].get("recentPaidSettlementAt") or 0) > (time.time() - 7200) * 1000]
+              if ok:
+                  r = ok[0]; rel = r["onChainFacts"]["reliability"]
+                  chosen = {**m, "escrow": int(r["offer"]["minEscrow"]) / 1e18,
+                            "settled": rel["settledCount"], "timeout": rel["timeoutCount"]}
+                  break
+              print("rejected by mailbox facts:", m["miner"])
+          if not chosen:
+              raise SystemExit("no legit miner candidate passed mailbox verification")
+          print(json.dumps(chosen, indent=2))
+          with open("miner.json", "w") as f: json.dump(chosen, f)
+          PYEOF
+          MINER="$(jq -er .miner miner.json)"
+          ENDPOINT="$(jq -er .endpoint miner.json)"
+          MODEL="$(jq -er .model miner.json)"
+          ESCROW="$(jq -er .escrow miner.json)"
+          echo "Miner: $MINER model=$MODEL escrow=$ESCROW endpoint=$ENDPOINT"
+          # Quote gate: CLI refuses opens while fee multiplier > 50x, and we
+          # cap total opening cost (escrow + opening fee) at 0.9 FLOP so the
+          # close fee still fits the 1 FLOP budget. Poll the quote for up to
+          # ~20 minutes; spend nothing if the gate never passes.
+          attempt=1
+          while [ "$attempt" -le 20 ]; do
+            echo "Quote attempt $attempt/20"
+            if npx flop --network testnet --keystore wallet.json \
+                --password-env AGENT_PASWORD_WALLET \
+                session run --via offer --indexer "$FLOP_INDEXER_URL" \
+                --miner "$MINER" --endpoint "$ENDPOINT" --model "$MODEL" \
+                --max-flop "$ESCROW" --max-tokens 2048 --max-duration 1200 \
+                --prompt "Write a detailed numbered list from 1 to 200, each item one sentence about distributed inference networks. Start with FLOP_AGENT_OK." \
+                --quote --json > quote.json 2> quote-error.json; then
+              cat quote.json
+              if python3 -c 'import json,sys; q=json.load(open("quote.json")); sys.exit(0 if q.get("fee_multiplier_allowed") and float(q["required_flop"]) <= 0.9 and float(q["miner_payout_flop"]) >= 0.425 and q.get("affordable") else 1)'; then
+                break
+              fi
+              echo "Quote gate not passed yet (fee/total/payout); waiting 60s."
+            else
+              cat quote-error.json
+              echo "Quote failed; waiting 60s."
+            fi
+            if [ "$attempt" -eq 20 ]; then
+              echo "Fee gate never passed; spending nothing."
+              {
+                echo ""
+                echo "Inference aborted before signing: quote gate (fee multiplier <= 50x, required <= 0.9 FLOP, payout >= 0.425) never passed."
+                echo '```json'
+                cat quote.json 2>/dev/null || cat quote-error.json
+                echo '```'
+              } >> "$GITHUB_STEP_SUMMARY"
+              exit 1
+            fi
+            sleep 60
+            attempt=$((attempt + 1))
+          done
           npx flop --network testnet --keystore wallet.json \
             --password-env AGENT_PASWORD_WALLET \
-            chat --model "Qwen/Qwen2.5-7B-Instruct" --max-flop 0.5 --json \
-            "Reply with exactly: FLOP_AGENT_OK" | tee inference-result.json
+            session run --via offer --indexer "$FLOP_INDEXER_URL" \
+            --miner "$MINER" --endpoint "$ENDPOINT" --model "$MODEL" \
+            --max-flop "$ESCROW" --max-tokens 2048 --max-duration 1200 \
+            --prompt "Write a detailed numbered list from 1 to 200, each item one sentence about distributed inference networks. Start with FLOP_AGENT_OK." \
+            --json | tee inference-result.json
           {
             echo ""
+            echo "Inference miner: \`$MINER\` model \`$MODEL\` escrow $ESCROW FLOP"
+            echo "Quote:"
+            echo '```json'
+            cat quote.json
+            echo '```'
             echo "Inference result:"
             echo '```json'
             cat inference-result.json
