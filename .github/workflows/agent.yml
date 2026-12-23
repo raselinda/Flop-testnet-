@@ -10,11 +10,12 @@ on:
   workflow_dispatch:
     inputs:
       action:
-        description: "check = address + balance only; faucet = also claim test FLOP"
+        description: "check = balance; faucet = claim; inference = paid chat session for voucher"
         type: choice
         options:
           - check
           - faucet
+          - inference
         default: check
 
 permissions:
@@ -131,5 +132,28 @@ jobs:
 
       - name: Check balance after faucet
         if: always() && env.ACTION == 'faucet'
+        continue-on-error: true
+        run: npx flop --network testnet balance "$AGENT_ADDRESS" --json
+
+      - name: Paid inference session
+        if: env.ACTION == 'inference'
+        env:
+          AGENT_PASWORD_WALLET: ${{ secrets.AGENT_PASWORD_WALLET }}
+        run: |
+          set -u
+          npx flop --network testnet --keystore wallet.json \
+            --password-env AGENT_PASWORD_WALLET \
+            chat --model "Qwen/Qwen2.5-7B-Instruct" --max-flop 0.5 --json \
+            "Reply with exactly: FLOP_AGENT_OK" | tee inference-result.json
+          {
+            echo ""
+            echo "Inference result:"
+            echo '```json'
+            cat inference-result.json
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Check balance after inference
+        if: always() && env.ACTION == 'inference'
         continue-on-error: true
         run: npx flop --network testnet balance "$AGENT_ADDRESS" --json
