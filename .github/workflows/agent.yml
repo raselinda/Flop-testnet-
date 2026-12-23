@@ -10,12 +10,13 @@ on:
   workflow_dispatch:
     inputs:
       action:
-        description: "check = balance; faucet = claim; inference = paid chat session for voucher"
+        description: "check = balance; faucet = claim; inference = quote-gated session; inference-now = SDK session, fee cap 150x, total cap 2.2 FLOP"
         type: choice
         options:
           - check
           - faucet
           - inference
+          - inference-now
         default: check
 
 permissions:
@@ -269,5 +270,34 @@ jobs:
 
       - name: Check balance after inference
         if: always() && env.ACTION == 'inference'
+        continue-on-error: true
+        run: npx flop --network testnet balance "$AGENT_ADDRESS" --json
+
+      - name: Paid inference now (SDK, raised fee cap)
+        if: env.ACTION == 'inference-now'
+        env:
+          AGENT_PASWORD_WALLET: ${{ secrets.AGENT_PASWORD_WALLET }}
+          FLOP_INDEXER_URL: https://mailbox.testnet.flop.network
+        run: |
+          set -u
+          # User approved burning ~1.7 FLOP now: CLI caps fee multiplier at
+          # 50x with no override while testnet sits ~100x, so inference.mjs
+          # calls the SDK directly with maxFeeMultiplierRaw=150x, gated at
+          # required <= 2.2 FLOP and payout >= 0.425 before signing. One
+          # session only; on error it reports the channel id and stops --
+          # never auto-retry (double-escrow risk).
+          node inference.mjs | tee inference-result.json
+          status=${PIPESTATUS[0]}
+          {
+            echo ""
+            echo "Inference-now result (exit $status):"
+            echo '```json'
+            cat inference-result.json
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit "$status"
+
+      - name: Check balance after inference-now
+        if: always() && env.ACTION == 'inference-now'
         continue-on-error: true
         run: npx flop --network testnet balance "$AGENT_ADDRESS" --json
