@@ -10,13 +10,14 @@ on:
   workflow_dispatch:
     inputs:
       action:
-        description: "check = balance; faucet = claim; inference = quote-gated session; inference-now = SDK session, fee cap 150x, total cap 2.2 FLOP"
+        description: "check = balance; faucet = claim; inference = quote-gated session; inference-now = SDK session, fee cap 150x, total cap 2.2 FLOP; timeout-refund = refund orphaned Open channel escrow, fee-gated"
         type: choice
         options:
           - check
           - faucet
           - inference
           - inference-now
+          - timeout-refund
         default: check
 
 permissions:
@@ -299,5 +300,37 @@ jobs:
 
       - name: Check balance after inference-now
         if: always() && env.ACTION == 'inference-now'
+        continue-on-error: true
+        run: npx flop --network testnet balance "$AGENT_ADDRESS" --json
+
+      - name: Timeout refund orphaned channel (SDK, fee-gated)
+        if: env.ACTION == 'timeout-refund'
+        env:
+          AGENT_PASWORD_WALLET: ${{ secrets.AGENT_PASWORD_WALLET }}
+          # User explicitly approved 2026-12-26 submitting at fee ~1.392
+          # FLOP (net -0.892) instead of waiting for the multiplier to drop.
+          MAX_TIMEOUT_FEE_FLOP: "1.5"
+        run: |
+          set -u
+          # User approved refunding the 0.5 FLOP escrow locked in the Open
+          # channel from inference-now run #15. timeout-refund.mjs verifies
+          # signer/genesis/channel at the finalized head and quotes the
+          # timeout extrinsic fee before signing; it aborts with zero tx
+          # while the fee quote >= the 0.5 FLOP refund (fee multiplier
+          # ~100x currently quotes ~1.39 FLOP). One submission only, waits
+          # for finality, never auto-retries.
+          node timeout-refund.mjs | tee timeout-refund-result.json
+          status=${PIPESTATUS[0]}
+          {
+            echo ""
+            echo "Timeout-refund result (exit $status):"
+            echo '```json'
+            cat timeout-refund-result.json
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit "$status"
+
+      - name: Check balance after timeout-refund
+        if: always() && env.ACTION == 'timeout-refund'
         continue-on-error: true
         run: npx flop --network testnet balance "$AGENT_ADDRESS" --json
